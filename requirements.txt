@@ -1,6 +1,7 @@
 streamlit
 pandas
 openpyxl
+reportlab>=4,<5
 xlrd==2.0.2
 psycopg2-binary>=2.9,<3
 toml>=0.10,<1

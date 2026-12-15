@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime
+from datetime import date
 
 import pandas as pd
 
@@ -12,7 +12,7 @@ from ..attendance import (
     resolve_schedule_selections,
     save_schedule_exceptions,
 )
-from ..attendance_export import export_workbook
+from ..attendance_pdf import export_attendance_pdf
 from ..config import (
     SCHEDULE_ADMINISTRATIVE,
     SCHEDULE_FINISHED_GOODS,
@@ -33,7 +33,8 @@ from ..dataframes import (
 def render_attendance_view(st):
     st.title("Dashboard de asistencia")
     st.caption(
-        "Carga archivos .xlsx; la columna RELOJ es opcional."
+        "Carga archivos .xlsx. El sábado administrativo de 08:00 a 14:00 aplica solo "
+        "cuando EDIFICIO o RELOJ identifica Planta (incluido el reloj VIGILANCIA)."
     )
 
     uploaded_file = st.file_uploader(
@@ -41,7 +42,7 @@ def render_attendance_view(st):
         type=["xlsx"],
         help=(
             "Se requieren NO.TRAB, NOMBRE, FECHA y DEPARTAMENTO. "
-            "RELOJ y ENTRADA/SALIDA son columnas opcionales."
+            "EDIFICIO, RELOJ y ENTRADA/SALIDA son columnas opcionales."
         ),
     )
     if not uploaded_file:
@@ -197,6 +198,17 @@ def render_attendance_view(st):
 
     attendance_df = to_frame(result["attendance"])
     incidents_df = to_frame(result["incidents"])
+    unidentified_saturdays = (
+        attendance_df["building"].eq("Sin especificar")
+        & attendance_df["schedule_type"].str.startswith("Administrativo")
+        & pd.to_datetime(attendance_df["date"]).dt.dayofweek.eq(5)
+    ).sum()
+    if unidentified_saturdays:
+        st.warning(
+            f"Jornadas administrativas de sábado sin ubicación identificada en el archivo: "
+            f"{unidentified_saturdays}. Se usó el horario habitual de 08:00 a 17:00. "
+            "Revisa EDIFICIO o RELOJ antes de validar las incidencias."
+        )
     available_dates = pd.to_datetime(attendance_df["date"], errors="coerce").dt.date.dropna()
     min_date = available_dates.min()
     max_date = available_dates.max()
@@ -214,20 +226,14 @@ def render_attendance_view(st):
             start_date, end_date = selected_dates
         elif isinstance(selected_dates, (tuple, list)) and len(selected_dates) == 1:
             start_date = end_date = selected_dates[0]
+        elif not selected_dates:
+            start_date, end_date = min_date, max_date
         else:
             start_date = end_date = selected_dates
         building = st.selectbox("Edificio", ["Todos"] + sorted(attendance_df["building"].dropna().unique().tolist()))
         department = st.selectbox("Departamento", ["Todos"] + sorted(attendance_df["department"].dropna().unique().tolist()))
         period = st.selectbox("Periodo", ["Todos"] + sorted(attendance_df["period"].dropna().unique().tolist()))
         search = st.text_input("Buscar empleado")
-        st.divider()
-        st.download_button(
-            "Descargar consolidado",
-            data=export_workbook(result),
-            file_name=f"consolidado_asistencia_{datetime.now():%Y%m%d_%H%M}.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True,
-        )
 
     filtered_attendance = apply_filters(
         attendance_df, building, department, period, search, start_date, end_date
@@ -236,6 +242,27 @@ def render_attendance_view(st):
         incidents_df, building, department, period, search, start_date, end_date
     )
     filtered_incidents, penalties_df = recalculate_period_penalties(filtered_incidents)
+
+    with st.sidebar:
+        st.divider()
+        if filtered_attendance.empty:
+            st.caption("Sin jornadas para descargar con estos filtros.")
+        else:
+            if period != "Todos":
+                cut_start, cut_end = map(date.fromisoformat, period.split(" al "))
+                start_date, end_date = max(start_date, cut_start), min(end_date, cut_end)
+            scope = [value for value in (building, department) if value != "Todos"]
+            if search:
+                scope.append("Búsqueda de empleado aplicada")
+            st.download_button(
+                "Descargar consolidado (PDF)",
+                data=export_attendance_pdf(
+                    filtered_attendance, penalties_df, start_date, end_date, scope=" · ".join(scope)
+                ),
+                file_name=f"consolidado_asistencia_{start_date:%Y%m%d}_{end_date:%Y%m%d}.pdf",
+                mime="application/pdf",
+                use_container_width=True,
+            )
 
     kpi_cols = st.columns(5)
     kpi_cols[0].metric("Empleados", filtered_attendance["employee_id"].nunique() if not filtered_attendance.empty else 0)

@@ -13,6 +13,7 @@ from openpyxl import load_workbook
 from .config import (
     ADMIN_FRIDAY_REDUCTION_MINUTES,
     ADMIN_MIN_WORK_HOURS,
+    ADMIN_PLANT_SATURDAY_EXIT,
     ARRIVAL_TOLERANCE_MINUTES,
     FINISHED_GOODS_ENTRY,
     FINISHED_GOODS_EXIT,
@@ -43,6 +44,7 @@ class Mark:
     department: str
     building: str
     timestamp: datetime
+    building_identified: bool = True
 
 def parse_timestamp(value) -> datetime | None:
     if isinstance(value, datetime):
@@ -78,6 +80,8 @@ def find_header(ws) -> tuple[int, dict[str, int]]:
             continue
 
         columns = {target: normalized[source] for source, target in required.items()}
+        if "EDIFICIO" in normalized:
+            columns["building"] = normalized["EDIFICIO"]
         if "RELOJ" in normalized:
             columns["clock"] = normalized["RELOJ"]
         if "ENTRADASALIDA" in normalized:
@@ -89,11 +93,15 @@ def find_header(ws) -> tuple[int, dict[str, int]]:
     )
 
 
-def infer_building(clock: str) -> str:
-    normalized = clock.upper()
-    if "CEDIS" in normalized:
+def infer_building(location: str) -> str | None:
+    words = set(re.findall(r"[A-Z]+", location.upper()))
+    if "CEDIS" in words:
         return "CEDIS"
-    return "Oficinas" if "OFICINA" in normalized else "Planta"
+    if words & {"OFICINA", "OFICINAS"}:
+        return "Oficinas"
+    if words & {"PLANTA", "VIGILANCIA"}:
+        return "Planta"
+    return None
 
 
 def normalized_department(department: str) -> str:
@@ -156,10 +164,16 @@ def production_shift_for_entry(entry: datetime) -> dict:
     }
 
 
-def regular_shift_for_entry(entry: datetime) -> dict:
+def regular_shift_for_entry(entry: datetime, building: str | None = None) -> dict:
     operational_date = entry.date()
-    reduction_minutes = ADMIN_FRIDAY_REDUCTION_MINUTES if operational_date.weekday() == 4 else 0
-    scheduled_end = combine(operational_date, REGULAR_EXIT_LIMIT) - timedelta(minutes=reduction_minutes)
+    regular_end = combine(operational_date, REGULAR_EXIT_LIMIT)
+    scheduled_end = regular_end
+    if operational_date.weekday() == 4:
+        scheduled_end -= timedelta(minutes=ADMIN_FRIDAY_REDUCTION_MINUTES)
+    elif operational_date.weekday() == 5 and building == "Planta":
+        scheduled_end = combine(operational_date, ADMIN_PLANT_SATURDAY_EXIT)
+    # Acortar el turno conserva el mismo margen de duración que de lunes a viernes.
+    reduction_minutes = minutes_between(scheduled_end, regular_end)
     return {
         "shift": f"Administrativo {REGULAR_ENTRY_LIMIT:%H:%M}-{scheduled_end:%H:%M}",
         "operational_date": operational_date,
@@ -346,7 +360,7 @@ def load_marks(file_bytes: bytes) -> list[Mark]:
             employee_id = normalize_employee_id(row_value("employee_id"))
             name = clean(row_value("name"))
             timestamp = parse_timestamp(row_value("timestamp"))
-            clock = clean(row_value("clock"))
+            building = infer_building(clean(row_value("building"))) or infer_building(clean(row_value("clock")))
             department = clean(row_value("department"))
             if employee_id and name and timestamp:
                 marks.append(
@@ -354,8 +368,10 @@ def load_marks(file_bytes: bytes) -> list[Mark]:
                         employee_id,
                         name,
                         department,
-                        infer_building(clock),
+                        # Los consumidores de marcas conservan el valor histórico por defecto.
+                        building or "Planta",
                         timestamp,
+                        building_identified=building is not None,
                     )
                 )
     if not marks:
@@ -475,13 +491,16 @@ def analyze(
         worked_minutes = minutes_between(entry, exit_time)
         worked_hours = round(worked_minutes / 60, 2)
         forced_schedule = schedule_exceptions.get(entry_mark.employee_id)
+        evaluated_building = entry_mark.building if entry_mark.building_identified else "Sin especificar"
+        if forced_schedule == SCHEDULE_SECURITY_CEDIS:
+            evaluated_building = "CEDIS"
         tagged_as_production = "PRODUCCION" in normalized_department(entry_mark.department)
         reclassified_as_administrative = (
             not forced_schedule and tagged_as_production and worked_minutes > 8.5 * 60
         )
         if forced_schedule == SCHEDULE_ADMINISTRATIVE:
             production = False
-            shift_info = regular_shift_for_entry(entry)
+            shift_info = regular_shift_for_entry(entry, evaluated_building)
             schedule_type = "Administrativo"
         elif forced_schedule == SCHEDULE_PRODUCTION:
             production = True
@@ -520,7 +539,7 @@ def analyze(
                 shift_info = production_shift_for_entry(entry)
                 schedule_type = "Produccion"
             else:
-                shift_info = regular_shift_for_entry(entry)
+                shift_info = regular_shift_for_entry(entry, evaluated_building)
                 schedule_type = "Administrativo reclasificado" if reclassified_as_administrative else "Administrativo"
         schedule_source = (
             "Excepcion por numero de empleado"
@@ -560,7 +579,6 @@ def analyze(
         if production and exit_time:
             exit_out_of_range = exit_time < shift_info["scheduled_end"] and worked_minutes < minimum_work_minutes
 
-        evaluated_building = "CEDIS" if forced_schedule == SCHEDULE_SECURITY_CEDIS else entry_mark.building
         status = "Asistencia"
         if late:
             status = "Retardo"
@@ -656,7 +674,8 @@ def analyze(
             "arrival_tolerance": "Todo el personal tiene 10 minutos de tolerancia después del inicio de su turno.",
             "administrative": "Horario 08:00-17:00 (9 horas); viernes 08:00-16:30 (8.5 horas). Minimo valido: 8.7 horas; viernes 8.2 horas, conservando la tolerancia de jornada.",
             "production": "Turnos 06:00-14:00, 14:00-22:00 y 22:00-06:00; mínimo de 8 horas.",
-            "minimum_hours": "Administrativos: 8.7 horas validas; viernes 8.2 horas (8 h 12 min). Producto terminado: 8.7 horas. Produccion: 8 horas.",
+            "plant_saturday": "Sábados administrativos en Planta identificada: 08:00-14:00. Entrada hasta las 08:10 y mínimo de 5 h 42 min. Los turnos especiales conservan su horario.",
+            "minimum_hours": "Administrativos: 8.7 horas válidas, viernes 8.2 horas y sábados en Planta identificada 5.7 horas. Producto terminado: 8.7 horas. Producción: 8 horas.",
             "finished_goods": "Almacen de producto terminado: horario fijo 07:00-16:30, con 10 minutos de tolerancia.",
             "raw_materials": "Almacen de materia prima comparte los turnos y reglas de Produccion.",
             "production_reclassification": "Personal etiquetado como Produccion con mas de 8.5 horas trabajadas se evalua como Administrativo.",

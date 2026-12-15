@@ -23,7 +23,7 @@ def export_workbook(result: dict) -> bytes:
         ("Incidencias", result["summary"]["incidents"]),
         ("Periodos con falta/bono perdido", result["summary"]["penalties"]),
         ("Salidas faltantes", result["summary"]["missing_exits"]),
-        ("Jornadas menores a 8h", result["summary"]["short_shifts"]),
+        ("Jornadas bajo el mínimo del turno", result["summary"]["short_shifts"]),
         ("Excepciones de horario activas", len(result.get("schedule_exceptions", []))),
     ]:
         ws.append([label, value])
@@ -76,7 +76,7 @@ def export_workbook(result: dict) -> bytes:
     ws = wb.create_sheet("Resumen semanal")
     write_table(
         ws,
-        ["Periodo", "Dias asistencia", "Retardos", "Jornadas <8h", "Penalizaciones"],
+        ["Periodo", "Dias asistencia", "Retardos", "Jornadas bajo el mínimo del turno", "Penalizaciones"],
         result["weekly"],
         ["period", "attendance_days", "late_count", "short_shift_count", "penalties"],
     )

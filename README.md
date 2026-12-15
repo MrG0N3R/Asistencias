@@ -3,6 +3,28 @@
 Panel Streamlit de Recursos Humanos con login para sus tres vistas: asistencia de
 checador, incidencias verificadas RH y consolidado mensual.
 
+## Consolidado de asistencia
+
+En **Asistencia de checador**, el botón **Descargar consolidado (PDF)** genera
+una página horizontal con los filtros activos. El personal se cuenta por número
+de trabajador y se asigna a su última área en el periodo. Una jornada puede
+generar dos incidencias, pero cuenta una sola vez entre las jornadas afectadas.
+Las penalizaciones usan los retardos de la selección, agrupados de jueves a
+miércoles. Las otras vistas mantienen sus descargas de Excel.
+
+## Sábados administrativos en Planta
+
+El horario de 08:00 a 14:00 se aplica a las jornadas administrativas del sábado
+cuando la marca de entrada identifica Planta. Se toma primero el valor reconocido
+de `EDIFICIO` y, en su defecto, el de `RELOJ`. El reloj `VIGILANCIA` identifica
+Planta. Los turnos especiales de vigilancia, producción y almacén mantienen su
+horario propio.
+
+La entrada hasta las 08:10 está dentro de tolerancia. El mínimo de jornada es
+5 h 42 min, con el mismo margen de 18 minutos que los demás días administrativos.
+Si la ubicación no se identifica, el reporte muestra «Sin especificar», conserva
+el horario administrativo sabatino de 08:00 a 17:00 y avisa en pantalla.
+
 ## Conexión central
 
 La base central es **UserActivity**. Las cuentas propias de esta aplicación se
